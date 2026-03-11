@@ -1,0 +1,170 @@
+services:
+  # ========================
+  # Databases
+  # ========================
+  catalog-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: catalog
+      POSTGRES_PASSWORD: catalog
+      POSTGRES_DB: catalog
+    ports:
+      - "5433:5432"
+    volumes:
+      - catalog-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U catalog"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  order-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orderdb
+      POSTGRES_PASSWORD: orderdb
+      POSTGRES_DB: orderdb
+    ports:
+      - "5434:5432"
+    volumes:
+      - order-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orderdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  notification-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: notifdb
+      POSTGRES_PASSWORD: notifdb
+      POSTGRES_DB: notifdb
+    ports:
+      - "5435:5432"
+    volumes:
+      - notif-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notifdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  inventory-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: inventorydb
+      POSTGRES_PASSWORD: inventorydb
+      POSTGRES_DB: inventorydb
+    ports:
+      - "5436:5432"
+    volumes:
+      - inventory-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventorydb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ========================
+  # RabbitMQ
+  # ========================
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # ========================
+  # Backend Services
+  # ========================
+  catalog-service:
+    build: ./services/catalog-service
+    ports:
+      - "3001:3001"
+    environment:
+      DATABASE_URL: postgres://catalog:catalog@catalog-db:5432/catalog
+    depends_on:
+      catalog-db:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "bunx drizzle-kit push && bun run src/db/seed.ts; bun run src/index.ts"
+
+  order-service:
+    build: ./services/order-service
+    ports:
+      - "3002:3002"
+    environment:
+      DATABASE_URL: postgres://orderdb:orderdb@order-db:5432/orderdb
+      CATALOG_SERVICE_URL: http://catalog-service:3001
+      INVENTORY_SERVICE_URL: http://inventory-service:3003
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+    depends_on:
+      order-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+      inventory-service:
+        condition: service_started
+    entrypoint: >
+      sh -c "bunx drizzle-kit push && bun run src/index.ts"
+
+  notification-service:
+    build: ./services/notification-service
+    environment:
+      DATABASE_URL: postgres://notifdb:notifdb@notification-db:5432/notifdb
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "bunx drizzle-kit push && bun run src/index.ts"
+
+  inventory-service:
+    build: ./services/inventory-service
+    ports:
+      - "3003:3003"
+    environment:
+      DATABASE_URL: postgres://inventorydb:inventorydb@inventory-db:5432/inventorydb
+      CATALOG_SERVICE_URL: http://catalog-service:3001
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+    entrypoint: >
+      sh -c "bunx drizzle-kit push && bun run src/db/seed.ts; bun run src/index.ts"
+
+  # ========================
+  # Frontend
+  # ========================
+  frontend:
+    build: ./frontend/suilens-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_CATALOG_URL: http://catalog-service:3001
+      VITE_ORDER_URL: http://order-service:3002
+      VITE_INVENTORY_URL: http://inventory-service:3003
+    depends_on:
+      - catalog-service
+      - order-service
+      - inventory-service
+
+volumes:
+  catalog-pgdata:
+  order-pgdata:
+  notif-pgdata:
+  inventory-pgdata:
